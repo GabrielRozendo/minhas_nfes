@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { apiErrorMessage, readApiBody } from "@/lib/api/read-error";
 
 function SaveTemplateLink({ chave }: { chave: string }) {
   const router = useRouter();
@@ -88,8 +89,8 @@ export function NotasClient({
     setMessage("");
     try {
       const res = await fetch("/api/v1/adn/sync", { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Falha no sync");
+      const data = await readApiBody(res);
+      if (!res.ok) throw new Error(apiErrorMessage(data, res.status, "Falha no sync"));
       setMessage(
         `Sync ok: ${data.synced} novas. Próximo: ${data.nextAllowedAt ?? "agora"}`,
       );
@@ -140,7 +141,9 @@ export function NotasClient({
       </p>
 
       {message ? <div className="alert">{message}</div> : null}
-      {error ? <div className="alert alert-error">{error}</div> : null}
+      {error ? (
+        <div className="alert alert-error whitespace-pre-wrap">{error}</div>
+      ) : null}
 
       <div className="field mt-6 max-w-md">
         <label className="label" htmlFor="q">

@@ -23,7 +23,8 @@ import {
   completeIdempotency,
   failIdempotency,
 } from "./idempotency";
-import { safeErrorMessage } from "./safe-log";
+import { log } from "@/lib/log";
+import { describeError } from "./safe-log";
 import {
   buildDpsFromTemplate,
   deepMerge,
@@ -52,15 +53,66 @@ function service() {
   });
 }
 
-async function withGov<T>(fn: () => Promise<T>): Promise<T> {
+function summarizeGovResult(result: unknown): Record<string, unknown> {
+  if (typeof result === "boolean") return { exists: result };
+  if (!result || typeof result !== "object") return {};
+  const row = result as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of [
+    "chaveAcesso",
+    "chNFSe",
+    "cStat",
+    "xMotivo",
+    "empty",
+    "ultimoNsu",
+    "maxNsu",
+  ] as const) {
+    const value = row[key];
+    if (value !== undefined && typeof value !== "object") out[key] = value;
+  }
+  if (Array.isArray(row.items)) out.count = row.items.length;
+  return out;
+}
+
+async function withGov<T>(
+  op: string,
+  fn: () => Promise<T>,
+  fields?: Record<string, unknown>,
+): Promise<T> {
   assertCircuitClosed();
+  const started = Date.now();
+  log.info("gov.start", { op, ...fields });
   try {
     const result = await fn();
     recordGovSuccess();
+    log.info("gov.ok", {
+      op,
+      ms: Date.now() - started,
+      ...fields,
+      ...summarizeGovResult(result),
+    });
     return result;
   } catch (error) {
+    const report = describeError(error);
     recordGovFailure(error);
+    log.error("gov.error", {
+      op,
+      ms: Date.now() - started,
+      ...fields,
+      status: report.status,
+      code: report.code,
+      sefinStatus: report.sefinStatus,
+      message: report.message,
+      details: report.details,
+      bodyLength: report.bodyLength,
+    });
     throw error;
+  }
+}
+
+function attachLogContext(error: unknown, context: Record<string, unknown>) {
+  if (error && typeof error === "object") {
+    (error as { logContext?: Record<string, unknown> }).logContext = context;
   }
 }
 
@@ -135,7 +187,9 @@ export async function getNotaByChave(chave: string, fetchRemote = false) {
       : null;
   }
 
-  const consulta = await withGov(() => service().consultar(chave));
+  const consulta = await withGov("consultar", () => service().consultar(chave), {
+    chave,
+  });
   const xml =
     typeof consulta === "object" && consulta && "xml" in consulta
       ? String((consulta as { xml?: string }).xml ?? "")
@@ -214,38 +268,63 @@ export function duplicateNotaDraft(chave: string) {
   };
 }
 
+function dpsContext(dps: DpsData, extra?: Record<string, unknown>) {
+  const meta = extractNotaMeta(dps);
+  return {
+    dpsId: meta.dpsId,
+    numeroDps: meta.numeroDps,
+    serie: meta.serie,
+    valor: meta.valor,
+    competencia: meta.competencia,
+    tomadorDoc: meta.tomadorDoc,
+    ...extra,
+  };
+}
+
 async function emitPreparedDps(options: {
   dps: DpsData;
   idempotencyKey: string;
   templateId?: string | null;
 }) {
+  const ctx = dpsContext(options.dps, {
+    templateId: options.templateId ?? null,
+    idempotencyKey: options.idempotencyKey,
+  });
   const started = beginIdempotency(options.idempotencyKey);
   if (started.kind === "hit") {
+    log.info("nfse.emit.idempotent", ctx);
     return { ...started.response, idempotent: true };
   }
   if (started.kind === "inflight") {
     const err = new Error("Emissão com esta Idempotency-Key ainda em andamento");
     (err as Error & { status: number }).status = 409;
-    throw err;
-  }
-
-  const validation = validateDps(options.dps);
-  if (!validation.isValid) {
-    failIdempotency(options.idempotencyKey);
-    const err = new Error(
-      `DPS inválida: ${validation.errors.join("; ")}`,
-    );
-    (err as Error & { status: number }).status = 400;
+    (err as Error & { code: string }).code = "IDEMPOTENCY_INFLIGHT";
+    attachLogContext(err, ctx);
     throw err;
   }
 
   try {
-    const exists = await withGov(() =>
-      service().verificarDps(options.dps.infDps.id),
+    const validation = validateDps(options.dps);
+    if (!validation.isValid) {
+      const err = new Error(
+        `DPS inválida: ${validation.errors.join("; ")}`,
+      );
+      (err as Error & { status: number }).status = 400;
+      (err as Error & { code: string }).code = "DPS_INVALID";
+      (err as Error & { details: string[] }).details = validation.errors;
+      throw err;
+    }
+
+    const exists = await withGov(
+      "verificarDps",
+      () => service().verificarDps(options.dps.infDps.id),
+      ctx,
     );
     if (exists) {
-      const existing = await withGov(() =>
-        service().consultarDps(options.dps.infDps.id),
+      const existing = await withGov(
+        "consultarDps",
+        () => service().consultarDps(options.dps.infDps.id),
+        ctx,
       );
       const chave =
         typeof existing === "object" && existing && "chaveAcesso" in existing
@@ -284,10 +363,15 @@ async function emitPreparedDps(options: {
 
       const response = { nota: serializeNota(nota), reusedExistingDps: true };
       completeIdempotency(options.idempotencyKey, nota.id, response);
+      log.info("nfse.emit.reused", { ...ctx, chave, notaId: nota.id });
       return response;
     }
 
-    const emissao = await withGov(() => service().emitir(options.dps));
+    const emissao = await withGov(
+      "emitir",
+      () => service().emitir(options.dps),
+      ctx,
+    );
     const chave =
       (emissao as { chaveAcesso?: string; chNFSe?: string }).chaveAcesso ??
       (emissao as { chNFSe?: string }).chNFSe ??
@@ -330,8 +414,13 @@ async function emitPreparedDps(options: {
           generatePdf: true,
         });
         nota = db.select().from(notas).where(eq(notas.id, id)).get()!;
-      } catch {
-        // emissão já autorizada; PDF pode ser gerado depois via endpoint
+      } catch (error) {
+        log.warn("nfse.pdf.fail", {
+          ...ctx,
+          chave,
+          notaId: id,
+          message: describeError(error).message,
+        });
       }
     }
 
@@ -347,9 +436,17 @@ async function emitPreparedDps(options: {
       },
     };
     completeIdempotency(options.idempotencyKey, nota.id, response);
+    log.info("nfse.emit.autorizada", {
+      ...ctx,
+      chave,
+      notaId: nota.id,
+      hasXml: Boolean(nota.xmlNfse || nota.xmlPath),
+      hasPdf: Boolean(nota.pdfPath),
+    });
     return response;
   } catch (error) {
     failIdempotency(options.idempotencyKey);
+    attachLogContext(error, ctx);
     throw error;
   }
 }
@@ -429,6 +526,17 @@ export async function emitNota(input: {
       numeroDps: peeked.numero,
     });
     const validation = validateDps(dps);
+    const dryFields = {
+      templateId,
+      dpsId: dps.infDps.id,
+      numeroDps: dps.infDps.numeroDps,
+      serie: dps.infDps.serie,
+      valid: validation.isValid,
+      errorCount: validation.errors.length,
+      errors: validation.errors,
+    };
+    if (validation.isValid) log.info("nfse.dry_run", dryFields);
+    else log.warn("nfse.dry_run", dryFields);
     return {
       dryRun: true,
       valid: validation.isValid,
@@ -438,6 +546,7 @@ export async function emitNota(input: {
   }
 
   const { serie, numero } = allocateDpsNumber();
+  log.info("nfse.dps.allocated", { serie, numero, templateId });
   const dps = buildDpsFromTemplate({
     fixedPayload: fixed,
     params: input.params,
@@ -507,7 +616,11 @@ export async function syncAdn() {
   try {
     // Drain while documents keep arriving. Stop and cool down when empty.
     for (let batch = 0; batch < 100; batch++) {
-      const page = await withGov(() => fetchDfeFromNsu(currentNsu));
+      const page = await withGov(
+        "adn.dfe",
+        () => fetchDfeFromNsu(currentNsu),
+        { nsu: currentNsu },
+      );
 
       if (page.empty || page.items.length === 0) {
         nextAllowedAt = new Date(
@@ -586,16 +699,26 @@ export async function syncAdn() {
       .where(eq(adnState.id, 1))
       .run();
 
+    log.info("adn.sync.ok", { synced, ultimoNsu: currentNsu, nextAllowedAt });
     return {
       synced,
       ultimoNsu: currentNsu,
       nextAllowedAt,
     };
   } catch (error) {
+    const report = describeError(error);
+    log.error("adn.sync.fail", {
+      message: report.message,
+      code: report.code,
+      status: report.status,
+      details: report.details,
+      ultimoNsu: currentNsu,
+      synced,
+    });
     db.update(adnState)
       .set({
         syncing: 0,
-        lastError: safeErrorMessage(error),
+        lastError: report.message,
       })
       .where(eq(adnState.id, 1))
       .run();

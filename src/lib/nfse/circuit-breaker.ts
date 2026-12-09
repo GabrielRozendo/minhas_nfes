@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { getEnv } from "@/lib/config/env";
 import { getDb } from "@/lib/db/client";
 import { circuitState } from "@/lib/db/schema";
+import { describeError, isUpstreamOutage } from "./safe-log";
 
 function ensureRow() {
   const db = getDb();
@@ -43,10 +44,11 @@ export function recordGovSuccess() {
 }
 
 export function recordGovFailure(error: unknown) {
+  if (!isUpstreamOutage(error)) return;
   const env = getEnv();
   const db = getDb();
   const row = ensureRow();
-  const message = error instanceof Error ? error.message : String(error);
+  const message = describeError(error).message;
   const failures = row.failures + 1;
 
   const shouldOpen =

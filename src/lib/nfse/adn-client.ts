@@ -187,7 +187,13 @@ export async function fetchDfeFromNsu(ultimoNsu: string) {
   }
 
   if (!result.ok || statusProc === "REJEICAO") {
-    throw new Error(formatAdnError(result.json, result.text, result.status));
+    const err = new Error(formatAdnError(result.json, result.text, result.status));
+    const http = result.status || 502;
+    (err as Error & { status: number }).status = http >= 500 ? 502 : http;
+    (err as Error & { code: string }).code = "ADN";
+    (err as Error & { details: unknown }).details =
+      result.json ?? result.text.slice(0, 2000);
+    throw err;
   }
 
   const items = collectDocs(result.json);

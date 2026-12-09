@@ -6,6 +6,7 @@ import Link from "next/link";
 import { DpsFixedFieldsForm } from "@/components/DpsFixedFieldsForm";
 import { EmissaoResult } from "@/components/EmissaoResult";
 import { ParamFieldsInputs } from "@/components/ParamFieldsForm";
+import { apiErrorMessage, readApiBody } from "@/lib/api/read-error";
 import {
   DEFAULT_PARAM_FIELDS,
   buildFixedPayloadFromForm,
@@ -208,8 +209,10 @@ export function EmitirClient({
         },
         body: JSON.stringify(body),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Falha na emissão");
+      const data = await readApiBody(res);
+      if (!res.ok) {
+        throw new Error(apiErrorMessage(data, res.status, "Falha na emissão"));
+      }
       setResult(data);
       if (!dryRun) {
         setIdempotencyKey(
@@ -417,7 +420,9 @@ export function EmitirClient({
               </label>
             </section>
 
-            {error ? <div className="alert alert-error">{error}</div> : null}
+            {error ? (
+              <div className="alert alert-error whitespace-pre-wrap">{error}</div>
+            ) : null}
 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <button className="btn" type="submit" disabled={loading}>
