@@ -141,7 +141,10 @@ export function buildDpsFromTemplate(options: {
   }
 
   const dps: DpsData = {
-    versao: String(fixed.versao ?? "1.01"),
+    // TVerNFSe. A validação local aceita qualquer string; a SEFIN não.
+    // Produção restrita, desde a NT 009 (07–08/12/2026), só aceita 1.02.
+    // O endpoint antigo de produção ainda aceita o leiaute 1.01.
+    versao: env.isProducao ? "1.01" : "1.02",
     infDps: inf as unknown as DpsData["infDps"],
   };
 
