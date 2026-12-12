@@ -1,22 +1,35 @@
 import type { Metadata } from "next";
-import { Fraunces, IBM_Plex_Mono, Instrument_Sans } from "next/font/google";
+import localFont from "next/font/local";
 import { Nav } from "@/components/Nav";
 import "./globals.css";
 
-const display = Fraunces({
+// Arquivos locais: o build da imagem não alcança fonts.googleapis.com.
+const display = localFont({
+  src: "../fonts/Fraunces-Variable.woff2",
   variable: "--font-display",
-  subsets: ["latin"],
+  weight: "100 900",
 });
 
-const ui = Instrument_Sans({
+const ui = localFont({
+  src: "../fonts/InstrumentSans-Variable.woff2",
   variable: "--font-ui",
-  subsets: ["latin"],
+  weight: "400 700",
 });
 
-const mono = IBM_Plex_Mono({
+const mono = localFont({
+  src: [
+    {
+      path: "../fonts/IBMPlexMono-Regular.woff2",
+      weight: "400",
+      style: "normal",
+    },
+    {
+      path: "../fonts/IBMPlexMono-Medium.woff2",
+      weight: "500",
+      style: "normal",
+    },
+  ],
   variable: "--font-mono",
-  weight: ["400", "500"],
-  subsets: ["latin"],
 });
 
 export const metadata: Metadata = {

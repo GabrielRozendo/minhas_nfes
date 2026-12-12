@@ -3,6 +3,7 @@ import { desc, eq } from "drizzle-orm";
 import {
   ContribuinteService,
   TipoAmbiente,
+  buildDpsXml,
   validateDps,
   type DpsData,
 } from "nfse-nacional";
@@ -268,6 +269,29 @@ export function duplicateNotaDraft(chave: string) {
   };
 }
 
+/** Nomes dos filhos diretos de infDPS, sem valores. Serve para ver a ordem que a SEFIN recebeu. */
+function infDpsElementOrder(xml: string): string[] {
+  const start = xml.indexOf("<infDPS");
+  const openEnd = start >= 0 ? xml.indexOf(">", start) : -1;
+  const close = xml.lastIndexOf("</infDPS>");
+  if (openEnd < 0 || close < 0) return [];
+  const inner = xml.slice(openEnd + 1, close);
+  const names: string[] = [];
+  let depth = 0;
+  const re = /<\/?([A-Za-z0-9]+)[^>]*>/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(inner))) {
+    const token = match[0];
+    if (token.startsWith("</")) {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth === 0) names.push(match[1]);
+    if (!token.endsWith("/>")) depth += 1;
+  }
+  return names;
+}
+
 function dpsContext(dps: DpsData, extra?: Record<string, unknown>) {
   const meta = extractNotaMeta(dps);
   return {
@@ -367,6 +391,9 @@ async function emitPreparedDps(options: {
       log.info("nfse.emit.reused", { ...ctx, chave, notaId: nota.id });
       return response;
     }
+
+    const ordem = infDpsElementOrder(buildDpsXml(options.dps));
+    log.info("nfse.xml.ordem", { ...ctx, ordem: ordem.join(",") });
 
     const emissao = await withGov(
       "emitir",
